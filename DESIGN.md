@@ -43,8 +43,8 @@ the synthesizer.
 ```
  client thread                          │ SynthScape threads
                                         │
- GameTick ─► TrackWatcher ─(changed)─►  │ TrackLoaderService (executor)
-   client.getActiveMidiRequests()       │   bytes = client.getIndex(6 | 11).loadData(archive, 0)
+ varp/script ─► TrackWatcher ─(chg)─►   │ TrackLoaderService (executor)
+ GameTick (jingles) ─┘                  │   bytes = client.getIndex(6 | 11).loadData(archive, 0)
                                         │   TrackDecoder: Jagex format ─► javax.sound.midi.Sequence
                                         │   cache by archive id
                                         │          │
@@ -59,9 +59,16 @@ the synthesizer.
 
 ### 1. Track detection — `TrackWatcher` (done)
 
-Poll `client.getActiveMidiRequests()` on `GameTick`. A `MidiRequest` gives an `archiveId` and
-`isJingle()`. When a jingle plays, report the jingle; when it ends, report the track again. Changes,
-including a change to silence, go to the `AudioEngine`. Unit tests are in `TrackWatcherTest`.
+The `MUSIC_CURRENT_TRACK` varp holds a row of the music table, and `COL_MIDI` of that row is the archive
+ID. It updates even while the game's music is muted, so it is our track source. We read it on
+`VarbitChanged`, at login and at plugin start, and reset to silence on leaving the game. A
+`ScriptPostFired` hook for script 9630 is also in the code, but it has never been seen to fire (see
+Findings), so don't rely on it.
+
+Jingles are picked out of `client.getActiveMidiRequests()` each `GameTick`, which only works while the
+game's music isn't muted. Track and jingle IDs overlap, so the `jingle` flag always travels with the
+ID. Changes, including to silence, go to the `AudioEngine`. A replay of the same track isn't restarted.
+Unit tests: `TrackWatcherTest`, and `TrackDetectionTest` for the event wiring with a mocked client.
 
 ### 2. Loading and decoding — `TrackDecoder`
 
@@ -151,12 +158,9 @@ Later: crossfade time, polyphony limit, SF2 mode and file, and per-family overri
 
 ## Risks
 
-- **R1: silencing native music.** Options: (a) `client.setMusicVolume(0)` while active and restore
-  it on shutdown. That may write the user's in-game setting, and the restore could be lost if the
-  client crashes. (b) Ask the user to mute music in game. Before committing to either, we must
-  confirm that **`getActiveMidiRequests()` still reports tracks when music volume is 0**. If the client
-  skips music entirely when muted, detection would need another source, such as the music tab's
-  "now playing" widget or a varp. **This is the first spike.**
+- **R1: silencing native music.** *Decided:* the user mutes music in the game's settings and detection
+  follows `MUSIC_CURRENT_TRACK`, so we never touch their volume. Muted jingles won't be detected. See
+  Findings for why `getActiveMidiRequests()` and `setMusicVolume(0)` don't work for this.
 - **R2: Plugin Hub review.** Re-synthesizing Jagex's note data client-side should be fine, since we
   ship no audio and use only public API. Still, raise it in the Hub PR description, and with RuneLite
   devs on Discord before investing heavily.
@@ -165,10 +169,52 @@ Later: crossfade time, polyphony limit, SF2 mode and file, and per-family overri
 - **R4: program mapping quality.** A bad family table makes everything sound wrong. Mitigated by a
   debug overlay or log line showing which programs a track uses.
 
+## Findings (2026-11-29)
+
+Client 1.13.8, one machine. "Seen" was observed in game; "cache" was read from a copy of the local game
+cache with RuneLite's `cache` module; "inferred" is neither.
+
+**Detection**
+- *Seen:* muting with the in-game control empties `getActiveMidiRequests()` until music is unmuted.
+- *Seen, one run:* `setMusicVolume(0)` empties it too, on the same tick. `getMusicVolume()` kept reading
+  44. Restoring the volume was never shown to work.
+- *Seen:* `MUSIC_CURRENT_TRACK` kept updating while muted, for tracks picked by hand and for area
+  changes (the user reports one with the music tab closed). After unmuting, the returning request matched.
+- *Seen:* `COL_MIDI` equalled the request archive ID for Sea Shanty (row 3027, 92), Scape Ape (2916, 458)
+  and Scape Cave (3012, 144). During a track change both requests are briefly listed, outgoing first.
+- *Seen:* `VolumeChanged` also fires when the volume hasn't changed. `MUSIC_CURRENT_ID`,
+  `MUSIC_LAST_TRACK` and `MUSIC_OVERRIDE_TRACK` never changed in the one run that logged them.
+- *Seen:* with the new detection, logout went silent and the track returned after relogging. In that run
+  the varp passed through another track (row 2852) for about two seconds before Sea Shanty.
+- *Seen:* across 10 varp changes the `ScriptPostFired` hook for 9630 never logged. Why isn't known: the
+  event may not fire for it, or the change may not have come from that script.
+- *Seen, unexplained:* with no game state change, the varp went to -1 and a track was picked up a second
+  later (12:14:01).
+
+**Game data and scripts**
+- *Cache:* all 893 music rows have one `COL_MIDI` value, all distinct, all in index 6 (899 archives; 6 are
+  not in the table).
+- *Cache:* all 899 tracks and 316 jingles convert with RuneLite's `TrackLoader` and load as MIDI.
+- *Cache:* script 9630 is the only decoded script that calls `sound_song` or sets the varp (one script of
+  10,284 failed to decode). It plays the song, then sets the varp, and can exit early without doing either.
+- *Cache:* 10 rows have `COL_SECONDARY_TRACK`; 9630 starts both songs with opcode 3221. We play the first.
+- *Cache:* `COL_DURATION` is in 0.6 s ticks and is over 1.5 s off the MIDI length in 305 of 893 rows, so
+  use the MIDI length.
+- *Cache:* tracks run 4-673 s, use all 16 channels (channel 9 has the most notes) and banks 0-3, and have
+  no loop markers; the only meta events are tempo and end of track.
+- *Inferred:* jingles are started by the server, since no decoded script plays one, so they won't reach
+  the varp.
+
+**Not known:** jingles in game, restart behavior on a replayed track, loop behavior, world hop and plugin
+toggling in game, and how the client mixes music (its request queue isn't in the RuneLite source).
+
+**Build state:** uncommitted. The fixes for two bugs found by the unit tests (quick off/on toggle; updates
+while logged out) are in the code but have not been run in game. The in-game results above predate them.
+`AudioEngine` is still a placeholder, so nothing is audible. `mockito-core` is a test-only dependency.
+
 ## Milestones
 
-1. **Spike: detection and mute (R1).** Log track changes in game (already scaffolded). Test with
-   music at 0 and at normal volume.
+1. **Spike: detection and mute (R1).** Track detection done, see Findings; jingles untested.
 2. **Decode.** Vendor `TrackLoader` and decode the current track into a `Sequence`. Dev-only check:
    play it through JDK Gervill to confirm the notes and timing are right.
 3. **Engine MVP.** Scheduler, voice pool, one saw/filter/ADSR patch for everything, and output to

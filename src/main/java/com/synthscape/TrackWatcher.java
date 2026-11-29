@@ -7,42 +7,92 @@ import lombok.Value;
 import net.runelite.api.MidiRequest;
 
 /**
- * Turns the client's active midi requests into change events. Must be polled on the client thread.
+ * Combines the selected track, which is known even when the game's music is muted, with any active jingle,
+ * which is only reported while it is not, into a single current request. Must be used on the client thread.
  */
 class TrackWatcher
 {
+	static final int NO_TRACK = -1;
+
 	@Value
 	static class TrackRequest
 	{
+		// Tracks and jingles are separate cache indexes with overlapping ids, so both fields are needed
 		int archiveId;
 		boolean jingle;
 	}
 
 	/**
-	 * The request currently playing, or null when no music is playing.
+	 * What should be playing, or null for silence.
 	 */
 	@Getter
 	private TrackRequest current;
 
+	private int trackId = NO_TRACK;
+	private int jingleId = NO_TRACK;
+
 	/**
-	 * @return true if the playing track changed (including to silence) since the last poll
+	 * @param archiveId the selected track's archive, or {@link #NO_TRACK}
+	 * @return true if {@link #getCurrent()} changed
 	 */
-	boolean poll(List<MidiRequest> requests)
+	boolean setTrack(int archiveId)
 	{
-		TrackRequest next = null;
-		if (requests != null && !requests.isEmpty())
+		trackId = archiveId;
+		return update();
+	}
+
+	/**
+	 * Picks out a jingle from the active requests. Tracks in the list are ignored.
+	 *
+	 * @return true if {@link #getCurrent()} changed
+	 */
+	boolean setRequests(List<MidiRequest> requests)
+	{
+		jingleId = NO_TRACK;
+		if (requests != null)
 		{
-			// Prefer a jingle when one is interrupting a track
-			MidiRequest pick = requests.get(0);
 			for (MidiRequest request : requests)
 			{
 				if (request.isJingle())
 				{
-					pick = request;
+					jingleId = request.getArchiveId();
 					break;
 				}
 			}
-			next = new TrackRequest(pick.getArchiveId(), pick.isJingle());
+		}
+		return update();
+	}
+
+	/**
+	 * @return true if something was playing
+	 */
+	boolean reset()
+	{
+		trackId = NO_TRACK;
+		jingleId = NO_TRACK;
+		return update();
+	}
+
+	/**
+	 * Reads an archive id out of a music table midi field.
+	 */
+	static int archiveId(Object[] midiField)
+	{
+		return midiField != null && midiField.length > 0 && midiField[0] instanceof Integer
+			? (Integer) midiField[0]
+			: NO_TRACK;
+	}
+
+	private boolean update()
+	{
+		TrackRequest next = null;
+		if (jingleId != NO_TRACK)
+		{
+			next = new TrackRequest(jingleId, true);
+		}
+		else if (trackId != NO_TRACK)
+		{
+			next = new TrackRequest(trackId, false);
 		}
 
 		if (Objects.equals(next, current))
@@ -51,10 +101,5 @@ class TrackWatcher
 		}
 		current = next;
 		return true;
-	}
-
-	void reset()
-	{
-		current = null;
 	}
 }
