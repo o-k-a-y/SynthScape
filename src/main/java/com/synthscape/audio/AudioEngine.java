@@ -9,6 +9,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import javax.inject.Inject;
 import javax.inject.Named;
+import javax.inject.Provider;
 import javax.inject.Singleton;
 import javax.sound.midi.MidiSystem;
 import javax.sound.midi.Sequence;
@@ -31,25 +32,29 @@ public class AudioEngine
 	// Archives not downloaded yet load as null. Client ticks are 20ms, so this is about ten seconds
 	private static final int MAX_LOAD_ATTEMPTS = 500;
 
-	@Inject
-	private Client client;
-
-	@Inject
-	private ClientThread clientThread;
-
+	private final Client client;
+	private final ClientThread clientThread;
 	// RuneLite's shared executor, for the cleanup that outlives ours
-	@Inject
-	private ScheduledExecutorService sharedExecutor;
-
-	@Inject
-	@Named("developerMode")
-	private boolean developerMode;
+	private final ScheduledExecutorService sharedExecutor;
+	private final Provider<PreviewPlayer> previews;
+	private final boolean developerMode;
 
 	// Identifies the latest request, so that work for an earlier one can tell it has been superseded
 	private volatile Object request = new Object();
 	private volatile int volume;
 	private ExecutorService executor;
 	private PreviewPlayer preview;
+
+	@Inject
+	AudioEngine(Client client, ClientThread clientThread, ScheduledExecutorService sharedExecutor,
+		Provider<PreviewPlayer> previews, @Named("developerMode") boolean developerMode)
+	{
+		this.client = client;
+		this.clientThread = clientThread;
+		this.sharedExecutor = sharedExecutor;
+		this.previews = previews;
+		this.developerMode = developerMode;
+	}
 
 	public synchronized void start(SynthScapeConfig config)
 	{
@@ -59,7 +64,7 @@ public class AudioEngine
 			thread.setDaemon(true);
 			return thread;
 		});
-		preview = developerMode ? new PreviewPlayer() : null;
+		preview = developerMode ? previews.get() : null;
 		applyConfig(config);
 	}
 

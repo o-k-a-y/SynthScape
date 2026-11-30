@@ -1,0 +1,10 @@
+// Adds the sound lab without changing build.gradle, which has to match RuneLite's template.
+// Run with: ./gradlew -I lab.gradle lab
+allprojects {
+	afterEvaluate {
+		tasks.register('lab', JavaExec) {
+			classpath = sourceSets.test.runtimeClasspath
+			mainClass = 'com.synthscape.lab.SoundLab'
+		}
+	}
+}

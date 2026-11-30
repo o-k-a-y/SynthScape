@@ -11,8 +11,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import com.google.inject.Guice;
-import com.google.inject.name.Names;
 import com.synthscape.SynthScapeConfig;
 import com.synthscape.midi.TrackDecoderTest;
 import java.util.ArrayDeque;
@@ -36,7 +34,8 @@ public class AudioEngineTest
 	private final IndexDataBase jingles = mock(IndexDataBase.class);
 	private final ClientThread clientThread = mock(ClientThread.class);
 	private final Deque<BooleanSupplier> queued = new ArrayDeque<>();
-	private final AudioEngine engine = new AudioEngine();
+	private final PreviewPlayer preview = mock(PreviewPlayer.class);
+	private AudioEngine engine;
 
 	@Before
 	public void before()
@@ -48,13 +47,7 @@ public class AudioEngineTest
 		}).when(clientThread).invoke(any(BooleanSupplier.class));
 		when(client.getIndex(6)).thenReturn(tracks);
 		when(client.getIndex(11)).thenReturn(jingles);
-		Guice.createInjector(binder ->
-		{
-			binder.bind(Client.class).toInstance(client);
-			binder.bind(ClientThread.class).toInstance(clientThread);
-			binder.bind(ScheduledExecutorService.class).toInstance(mock(ScheduledExecutorService.class));
-			binder.bindConstant().annotatedWith(Names.named("developerMode")).to(false);
-		}).injectMembers(engine);
+		engine = new AudioEngine(client, clientThread, mock(ScheduledExecutorService.class), () -> preview, false);
 		engine.start(mock(SynthScapeConfig.class));
 	}
 

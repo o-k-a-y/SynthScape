@@ -8,7 +8,6 @@ import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
-import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.VarbitChanged;
 import net.runelite.api.gameval.DBTableID;
 import net.runelite.api.gameval.VarPlayerID;
@@ -27,12 +26,6 @@ import net.runelite.client.plugins.PluginDescriptor;
 )
 public class SynthScapePlugin extends Plugin
 {
-	/**
-	 * The client script that starts every track and then sets MUSIC_CURRENT_TRACK. It has no gameval or
-	 * ScriptID constant. Varp changes alone still drive detection if this id ever moves.
-	 */
-	private static final int SCRIPT_PLAY_TRACK = 9630;
-
 	@Inject
 	private Client client;
 
@@ -45,7 +38,9 @@ public class SynthScapePlugin extends Plugin
 	@Inject
 	private AudioEngine audioEngine;
 
-	private final TrackWatcher trackWatcher = new TrackWatcher();
+	// Plugins are made by RuneLite, which injects their fields rather than a constructor
+	@Inject
+	private TrackWatcher trackWatcher;
 
 	// Written by startUp and shutDown, read on the client thread, so work queued before a shutdown sees it
 	private volatile boolean running;
@@ -98,17 +93,6 @@ public class SynthScapePlugin extends Plugin
 		if (event.getVarpId() == VarPlayerID.MUSIC_CURRENT_TRACK)
 		{
 			syncTrack();
-		}
-	}
-
-	@Subscribe
-	public void onScriptPostFired(ScriptPostFired event)
-	{
-		if (event.getScriptId() == SCRIPT_PLAY_TRACK && !syncTrack())
-		{
-			// Either the same track was started again or the script exited early; the game may or may not
-			// restart the track here, so leave ours playing
-			log.debug("Play script ran, track unchanged: {}", trackWatcher.getCurrent());
 		}
 	}
 

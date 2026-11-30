@@ -22,7 +22,6 @@ import net.runelite.api.GameState;
 import net.runelite.api.MidiRequest;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
-import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.VarbitChanged;
 import net.runelite.api.gameval.DBTableID;
 import net.runelite.api.gameval.VarPlayerID;
@@ -38,8 +37,6 @@ import org.mockito.InOrder;
  */
 public class TrackDetectionTest
 {
-	private static final int PLAY_SCRIPT = 9630;
-
 	private static final int SEA_SHANTY_ROW = 3027;
 	private static final int SEA_SHANTY = 92;
 	private static final int SCAPE_CAVE_ROW = 3012;
@@ -194,38 +191,12 @@ public class TrackDetectionTest
 	}
 
 	@Test
-	public void scriptAloneIsEnough()
-	{
-		startLoggedIn(SEA_SHANTY_ROW);
-		row(SCAPE_CAVE_ROW);
-		plugin.onScriptPostFired(new ScriptPostFired(PLAY_SCRIPT));
-		verify(engine).play(SCAPE_CAVE, false);
-	}
-
-	@Test
-	public void varpAloneIsEnoughAndScriptDoesNotRepeatIt()
+	public void newTrackIsPlayedOnce()
 	{
 		startLoggedIn(SEA_SHANTY_ROW);
 		trackVarp(SCAPE_CAVE_ROW);
-		plugin.onScriptPostFired(new ScriptPostFired(PLAY_SCRIPT));
+		trackVarp(SCAPE_CAVE_ROW);
 		verify(engine, times(1)).play(SCAPE_CAVE, false);
-	}
-
-	@Test
-	public void replayOrEarlyExitDoesNotRestart()
-	{
-		startLoggedIn(SEA_SHANTY_ROW);
-		plugin.onScriptPostFired(new ScriptPostFired(PLAY_SCRIPT));
-		verifyNothingPlayed();
-	}
-
-	@Test
-	public void otherScriptsAreIgnored()
-	{
-		startLoggedIn(SEA_SHANTY_ROW);
-		row(SCAPE_CAVE_ROW);
-		plugin.onScriptPostFired(new ScriptPostFired(PLAY_SCRIPT + 1));
-		verifyNothingPlayed();
 	}
 
 	@Test
@@ -359,7 +330,6 @@ public class TrackDetectionTest
 		plugin.shutDown();
 		runClientThread();
 		trackVarp(SCAPE_CAVE_ROW);
-		plugin.onScriptPostFired(new ScriptPostFired(PLAY_SCRIPT));
 		requests(request(3, true));
 		verifyNothingPlayed();
 	}
