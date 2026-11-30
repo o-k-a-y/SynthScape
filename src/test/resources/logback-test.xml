@@ -52,5 +52,6 @@
 		<appender-ref ref="STDOUT"/>
 		<appender-ref ref="FILE"/>
 	</root>
-	<logger name="com.example" level="DEBUG" />
+	<!-- Pop!_OS blocks unprivileged ping, so this fails constantly -->
+	<logger name="net.runelite.client.plugins.worldhopper.ping.Ping" level="OFF" />
 </configuration>
