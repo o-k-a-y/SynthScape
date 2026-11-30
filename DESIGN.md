@@ -169,10 +169,11 @@ Later: crossfade time, polyphony limit, SF2 mode and file, and per-family overri
 - **R4: program mapping quality.** A bad family table makes everything sound wrong. Mitigated by a
   debug overlay or log line showing which programs a track uses.
 
-## Findings (2026-11-29)
+## Findings (2026-11-29, updated 2026-11-30)
 
-Client 1.13.8, one machine. "Seen" was observed in game; "cache" was read from a copy of the local game
-cache with RuneLite's `cache` module; "inferred" is neither.
+Client 1.13.8. The 2026-11-30 run was on Pop!_OS 24.04 with JDK 11. "Seen" was observed in game or
+reported by the user; "cache" was read from a copy of the local game cache with RuneLite's `cache` module;
+"inferred" is neither.
 
 **Detection**
 - *Seen:* muting with the in-game control empties `getActiveMidiRequests()` until music is unmuted.
@@ -188,8 +189,17 @@ cache with RuneLite's `cache` module; "inferred" is neither.
   the varp passed through another track (row 2852) for about two seconds before Sea Shanty.
 - *Seen:* across 10 varp changes the `ScriptPostFired` hook for 9630 never logged. Why isn't known: the
   event may not fire for it, or the change may not have come from that script.
-- *Seen, unexplained:* with no game state change, the varp went to -1 and a track was picked up a second
-  later (12:14:01).
+- *Seen, 2026-11-30:* Adventure (row 2513, 177) was left to play through and replay. 158 s after it
+  started the varp went to -1, then back to the same row about a second later. We report silence, then
+  the track again.
+- *Inferred:* the varp going to -1 is the natural end of a track. That would also explain an earlier -1
+  with no game state change, where a track was picked up a second later (12:14:01). The audio engine
+  should let the last notes ring out at -1 rather than cut off.
+- *Seen, 2026-11-30:* Al Kharid (row 2514, 50) was detected after the user muted the game's music.
+- *Seen, 2026-11-30:* toggling the plugin off and on picked the current track up again at once. A world
+  hop and a relog each went silent, then picked up a track (row 3027 both times, though Al Kharid was
+  current before the hop). Why the row changed isn't known.
+- *Seen, 2026-11-30:* changing the vibe reached `AudioEngine` once. `Play script ran` was never logged.
 
 **Game data and scripts**
 - *Cache:* all 893 music rows have one `COL_MIDI` value, all distinct, all in index 6 (899 archives; 6 are
@@ -205,12 +215,13 @@ cache with RuneLite's `cache` module; "inferred" is neither.
 - *Inferred:* jingles are started by the server, since no decoded script plays one, so they won't reach
   the varp.
 
-**Not known:** jingles in game, restart behavior on a replayed track, loop behavior, world hop and plugin
-toggling in game, and how the client mixes music (its request queue isn't in the RuneLite source).
+**Not known:** jingles in game, restart behavior when the same track is picked again by hand, and how the
+client mixes music (its request queue isn't in the RuneLite source).
 
-**Build state:** uncommitted. The fixes for two bugs found by the unit tests (quick off/on toggle; updates
-while logged out) are in the code but have not been run in game. The in-game results above predate them.
-`AudioEngine` is still a placeholder, so nothing is audible. `mockito-core` is a test-only dependency.
+**Build state:** track detection is committed. Two bugs found by the unit tests (quick off/on toggle;
+updates while logged out) are fixed. The 2026-11-30 run used that code and exercised an ordinary toggle
+and relog, but not those exact races. `AudioEngine` is still a placeholder, so nothing is audible.
+`mockito-core` is a test-only dependency.
 
 ## Milestones
 
