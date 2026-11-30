@@ -1,6 +1,7 @@
 package com.synthscape.audio;
 
 import com.synthscape.SynthScapeConfig;
+import com.synthscape.Vibe;
 import com.synthscape.midi.TrackDecoder;
 import java.io.ByteArrayInputStream;
 import java.util.concurrent.ExecutorService;
@@ -86,7 +87,12 @@ public class AudioEngine
 		PreviewPlayer player = preview;
 		if (player != null)
 		{
-			submit(() -> player.setVolume(volume));
+			Vibe vibe = config.vibe();
+			submit(() ->
+			{
+				player.setVolume(volume);
+				player.setVibe(vibe);
+			});
 		}
 	}
 

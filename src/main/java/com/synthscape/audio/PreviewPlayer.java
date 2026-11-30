@@ -1,17 +1,21 @@
 package com.synthscape.audio;
 
+import com.synthscape.Vibe;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import javax.sound.midi.InvalidMidiDataException;
 import javax.sound.midi.MidiSystem;
 import javax.sound.midi.MidiUnavailableException;
 import javax.sound.midi.Receiver;
 import javax.sound.midi.Sequence;
 import javax.sound.midi.Sequencer;
+import javax.sound.midi.Soundbank;
 import javax.sound.midi.Synthesizer;
 import javax.sound.midi.SysexMessage;
 
 /**
  * Plays a sequence through the JDK's synth so decoding can be checked by ear, in developer mode only.
- * Instruments will be wrong, since the game's programs aren't General MIDI. Opening the synth blocks, so
+ * Chiptune has its own soundfont; the other vibes use the JDK's sounds for now. Opening the synth blocks, so
  * this must not be used on the client thread. To be replaced by the real engine.
  */
 class PreviewPlayer
@@ -19,9 +23,14 @@ class PreviewPlayer
 	private Synthesizer synth;
 	private Sequencer sequencer;
 	private Receiver receiver;
+	private Vibe vibe;
+	private Soundbank chiptune;
+	// What's loaded now; null when that's the JDK's default
+	private Soundbank loaded;
 	private boolean closed;
 
-	synchronized void play(Sequence sequence, int volume) throws MidiUnavailableException, InvalidMidiDataException
+	synchronized void play(Sequence sequence, int volume)
+		throws MidiUnavailableException, InvalidMidiDataException, IOException
 	{
 		if (closed)
 		{
@@ -55,6 +64,45 @@ class PreviewPlayer
 		}
 	}
 
+	synchronized void setVibe(Vibe newVibe) throws InvalidMidiDataException, IOException
+	{
+		vibe = newVibe;
+		if (synth != null)
+		{
+			loadVibe();
+		}
+	}
+
+	private void loadVibe() throws InvalidMidiDataException, IOException
+	{
+		Soundbank wanted = null;
+		if (vibe == Vibe.CHIPTUNE)
+		{
+			if (chiptune == null)
+			{
+				chiptune = MidiSystem.getSoundbank(new ByteArrayInputStream(ChiptuneSoundfont.generate()));
+			}
+			wanted = chiptune;
+		}
+		if (wanted == loaded)
+		{
+			return;
+		}
+		Soundbank fallback = synth.getDefaultSoundbank();
+		Soundbank old = loaded == null ? fallback : loaded;
+		// Removed rather than overridden, so that gaps in ours don't get filled with the default's sounds
+		if (old != null)
+		{
+			synth.unloadAllInstruments(old);
+		}
+		Soundbank next = wanted == null ? fallback : wanted;
+		if (next != null)
+		{
+			synth.loadAllInstruments(next);
+		}
+		loaded = wanted;
+	}
+
 	synchronized void close()
 	{
 		closed = true;
@@ -71,7 +119,7 @@ class PreviewPlayer
 		}
 	}
 
-	private void open() throws MidiUnavailableException
+	private void open() throws MidiUnavailableException, InvalidMidiDataException, IOException
 	{
 		Synthesizer newSynth = MidiSystem.getSynthesizer();
 		newSynth.open();
@@ -80,6 +128,7 @@ class PreviewPlayer
 		Sequencer newSequencer = MidiSystem.getSequencer(false);
 		newSequencer.open();
 		newSequencer.getTransmitter().setReceiver(newSynth.getReceiver());
+		loadVibe();
 		sequencer = newSequencer;
 	}
 
