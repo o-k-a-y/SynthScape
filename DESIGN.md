@@ -215,19 +215,33 @@ reported by the user; "cache" was read from a copy of the local game cache with 
 - *Inferred:* jingles are started by the server, since no decoded script plays one, so they won't reach
   the varp.
 
+**Decoding and preview (2026-11-30)**
+- *Cache:* `TrackDecoder` gives the same bytes as RuneLite's `TrackLoader` for all 899 tracks and 316
+  jingles in a copy of the local cache, and all of them load as MIDI.
+- *Seen:* loading, decoding and preview playback ran in game without errors through volume changes, 14
+  songs picked in 10 seconds, plugin toggle, hop, relog and closing the client. The user said it "seems
+  good so far"; clicks, stuck notes, overlap and endings haven't been reported on.
+- *Seen:* Adventure replayed again, with -1 157 s after the start. Its notes last 153.6 s, which supports
+  -1 being the natural end. Still only one song.
+- *Seen:* after a hop or relog the track is often a different one from before. Why isn't known.
+- *Seen:* the script 9630 hook still never logged, across about 20 track changes.
+- *Seen:* the JDK synth writes `~/.gervill/soundbank-emg.sf2`. Check this against the Hub's file rules
+  before shipping anything that uses it.
+
 **Not known:** jingles in game, restart behavior when the same track is picked again by hand, and how the
 client mixes music (its request queue isn't in the RuneLite source).
 
 **Build state:** track detection is committed. Two bugs found by the unit tests (quick off/on toggle;
 updates while logged out) are fixed. The 2026-11-30 run used that code and exercised an ordinary toggle
-and relog, but not those exact races. `AudioEngine` is still a placeholder, so nothing is audible.
-`mockito-core` is a test-only dependency.
+and relog, but not those exact races. Tracks are decoded, and heard only in developer mode through
+`PreviewPlayer` (the JDK's synth). `mockito-core` is a test-only dependency.
 
 ## Milestones
 
 1. **Spike: detection and mute (R1).** Track detection done, see Findings; jingles untested.
 2. **Decode.** Vendor `TrackLoader` and decode the current track into a `Sequence`. Dev-only check:
-   play it through JDK Gervill to confirm the notes and timing are right.
+   play it through JDK Gervill to confirm the notes and timing are right. Built and run in game; see
+   Findings for what hasn't been confirmed by ear.
 3. **Engine MVP.** Scheduler, voice pool, one saw/filter/ADSR patch for everything, and output to
    the line.
 4. **Vibes.** Family mapping table, JSON vibes, effects chain, live switching, crossfades and jingles.
