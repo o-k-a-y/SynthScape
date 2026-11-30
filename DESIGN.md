@@ -1,173 +1,117 @@
 # SynthScape — Design
 
-SynthScape re-voices Old School RuneScape's existing music. The game's tracks are already MIDI-style
-note data played through Jagex's own instrument patches. SynthScape plays the same notes through its
-own synthesizer instead, so a player can choose a **vibe** (Synthwave, Chiptune, Ambient, Lo-fi, …):
-a set of instrument patches plus an effects chain.
+SynthScape is an instrument you play RuneScape's music through. It plays the notes of the game's current
+song on its own synth, and the player reshapes both the **notes** and the **sound** live, from a side panel.
 
-Target: **Plugin Hub release.** That rules out reflection, injected hooks, and bundled third-party
-audio, and it keeps all disk access behind RuneLite's `Filepath` utility (see `AGENTS.md`).
+Target: **Plugin Hub release** (see `AGENTS.md`): no reflection, no injected hooks, no bundled third-party
+audio, and no file access of our own. This replaces the first design; the code that came out of it is on
+the `prototype` branch.
 
-## Goals
+## What the player gets
 
-- The track you would normally hear plays, note for note, with a different sound.
-- Switching vibes takes effect live, without restarting the track.
-- Vibes are data, not code, so new ones are cheap to add and later user-editable.
-- No noticeable cost to the game: rendering stays off the client thread and has a fixed CPU budget.
+- Turning SynthScape on quiets the game's music and plays our version. Turning it off restores the game's.
+- **Notes** (first release): octave/transpose, scale, tempo, arpeggiate, part mutes.
+- **Sound**: wave, brightness, release, echo, reverb, and volume.
+- **Styles**: Synthwave, Chiptune, Ambient, Lo-fi. Each sets Notes and Sound as a starting point.
+- Edits **apply to everything** that plays. Keeping an edit for one song may come later.
+- The login screen's music is included (see below).
+- Presets can be saved, reset, and copied as text.
 
-## Non-goals (for now)
+Later: a **note editor**, a window with a scrolling piano roll of the current song for moving, adding and
+deleting notes. Its edits belong to one song, unlike the controls.
 
-- Replacing tracks with different recordings or remasters.
-- Composing or editing note data.
-- Sound effects and area sounds. This plugin covers music and jingles only.
+Not planned: sound effects and area sounds, soundfonts, user MIDI files. Jingles wait until the rest is good.
 
-## Where the sounds come from
-
-Every note needs an instrument sound. There are two ways to get one:
-
-| | Procedural synthesis | Sample-based soundfont (.sf2) |
-|---|---|---|
-| How | Oscillators, filters, envelopes and LFOs computed in code | Recorded instrument samples, pitched and looped |
-| Plugin Hub fit | Excellent: nothing to license or bundle | Bundling third-party fonts is a licensing problem; users would have to supply their own |
-| Fits "synth vibes" | Exactly | Better suited to realistic instruments |
-| Size | A few KB of JSON per vibe | Often 10–100+ MB |
-| Effort | We write the synth voices | The JDK's built-in Gervill synth can load SF2 for free |
-
-**Recommendation:** start with procedural synthesis as the core engine. Later, add an optional
-**user-supplied SF2 mode** that hands the decoded sequence to the JDK's `MidiSystem.getSynthesizer()`
-(Gervill) with a soundbank the user picks via `Filepath.Chooser`. Both modes share everything up to
-the synthesizer.
-
-## Pipeline
+## How it works
 
 ```
- client thread                          │ SynthScape threads
-                                        │
- varp/script ─► TrackWatcher ─(chg)─►   │ TrackLoaderService (executor)
- GameTick (jingles) ─┘                  │   bytes = client.getIndex(6 | 11).loadData(archive, 0)
-                                        │   TrackDecoder: Jagex format ─► javax.sound.midi.Sequence
-                                        │   cache by archive id
-                                        │          │
-                                        │          ▼
-                                        │ Render thread (one, fixed priority)
-                                        │   Scheduler: walk Sequence events by sample clock
-                                        │   SynthEngine: voice pool, per-channel state, patches from Vibe
-                                        │   EffectsChain: filter ─► chorus ─► delay ─► reverb ─► limiter
-                                        │   Mixer: master gain, crossfade between outgoing/incoming track
-                                        │   SourceDataLine (44.1 kHz, 16-bit stereo)
+ client thread                │ SynthScape threads
+ track detection ─► bytes ─►  │ decoder ─► original notes ─► NOTE EDITS ─► synth ─► effects ─► speakers
+ (song, login, silence)       │            (never modified)      ▲           ▲         ▲
+                              │                              note controls   sound controls
 ```
 
-### 1. Track detection — `TrackWatcher` (done)
+### Detection
 
-The `MUSIC_CURRENT_TRACK` varp holds a row of the music table, and `COL_MIDI` of that row is the archive
-ID. It updates even while the game's music is muted, so it is our track source. We read it on
-`VarbitChanged`, at login and at plugin start, and reset to silence on leaving the game. A
-`ScriptPostFired` hook for script 9630 is also in the code, but it has never been seen to fire (see
-Findings), so don't rely on it.
+In game, `MUSIC_CURRENT_TRACK` gives the song even while the game's music is muted. The varp going to -1 is
+treated as the end of a song: let notes ring out rather than cutting off. Script 9630 is not used.
 
-Jingles are picked out of `client.getActiveMidiRequests()` each `GameTick`, which only works while the
-game's music isn't muted. Track and jingle IDs overlap, so the `jingle` flag always travels with the
-ID. Changes, including to silence, go to the `AudioEngine`. A replay of the same track isn't restarted.
-Unit tests: `TrackWatcherTest`, and `TrackDetectionTest` for the event wiring with a mocked client.
+**Login screen.** There is no varp to follow there, and no game ticks, so detection as built goes silent on
+purpose. The archive named `scape main` is 0. Planned: on `LOGIN_SCREEN`, play archive 0; on the way into
+the game, hand over to the varp, without a gap or a burst of the wrong song. Not known yet, and to be checked
+in game first:
 
-### 2. Loading and decoding — `TrackDecoder`
+- Whether archive 0 is what the login screen plays now, including during holidays, which may use other songs.
+- Whether `getActiveMidiRequests()` reports login music (read on `ClientTick`). If it does, follow it rather
+  than assuming 0, as long as muting doesn't empty it.
+- Whether muting works before login, and whether the player's own login music setting can be respected. If
+  they've turned login music off, we should stay silent too.
+- What logging out, disconnecting (`CONNECTION_LOST`) and the authenticator screen should do. Hopping stays
+  silent until the varp returns.
 
-- Track data comes from cache index **6** (music tracks) and index **11** (jingles) via
-  `client.getIndex(id).loadData(archiveId, 0)`. Read the bytes on the client thread (it's cheap), then
-  hand them to an executor for decoding.
-- Jagex stores tracks in a compact MIDI-derived format. RuneLite's own `cache` module has
-  `TrackLoader` (BSD-2, ~500 lines), which converts it back to a standard MIDI file. The `cache`
-  module isn't on the plugin classpath, so we **vendor a port** and keep its copyright notice.
-- `MidiSystem.getSequence(bytes)` turns that into a `Sequence`. Keep a small LRU cache of decoded
-  sequences.
+### Decoding (done)
 
-### 3. Scheduling
+`TrackDecoder` turns an archive from index 6 into standard MIDI, then into a flat list of notes and
+controller changes with times. Decoding runs off the client thread.
 
-Don't use `javax.sound.midi.Sequencer`: its timing runs on wall-clock threads, so it drifts and
-jitters against our renderer. Instead, flatten the `Sequence` into a sorted event list with tempo
-changes resolved to **sample positions**. The render thread then fires events exactly at the right
-sample inside each buffer. This also makes seeking, looping and crossfading straightforward.
+### Note edits
 
-### 4. Synthesis — `SynthEngine`
+A pure stage between the original notes and the synth. It's ours alone, as the game's playback can't be
+changed, and everything else depends on these rules:
 
-- **Voice pool:** a fixed size (e.g. 48 voices) with voice stealing (oldest released voice first,
-  then the quietest). This puts a hard ceiling on CPU cost.
-- **Channel state:** 16 channels tracking program, bank, volume (CC7), expression (CC11), pan
-  (CC10), sustain (CC64) and pitch bend.
-- **Patch:** 1–2 oscillators (sine/saw/square/triangle/noise, detune, PWM), a state-variable filter
-  with its own envelope, an amp ADSR, an LFO, and velocity sensitivity. All of it is plain data.
-- **Program → patch mapping:** OSRS program and bank numbers refer to Jagex patches (index 15), not
-  General MIDI. Each vibe maps **instrument families** (keys, strings, brass, winds, plucked, bass,
-  percussion, pads/other) to patches. A shared table in `resources` maps every OSRS program to a
-  family. Building that table is a one-time research task (see open questions).
-- **Percussion:** synthesized kick, snare and hat models selected by note number on the drum channel.
+- The original is never modified, so reset always works.
+- Edits are applied just before a note plays, so a change is heard within the scheduling lookahead (a few
+  hundredths of a second).
+- Every sounding note remembers what it became. Its note-off ends *that* note, however the controls have moved
+  since. Changing a control must never leave a note stuck.
+- Pitch edits skip channel 9, where the note number picks the drum.
+- Tempo scales the clock; it doesn't rewrite times. Part mutes work per channel, with no guessing which part
+  is the melody.
+- Saved edits hold only the player's changes, never the game's notes. Note editor edits also carry a
+  fingerprint of the song, so they're dropped rather than misapplied if it's updated.
 
-### 5. Effects — `EffectsChain`
+### Synth and effects
 
-A per-vibe chain: filter/EQ → chorus → delay → reverb (Freeverb-style) → soft limiter. Some
-parameters, like reverb mix, are exposed in config as user overrides on top of the vibe.
+Our own, because the sound controls have to act on notes that are already playing. A fixed pool of voices
+(oscillators, filter, envelopes), then echo, reverb and a limiter, rendered on one thread to a
+`SourceDataLine`. No allocation or locks in the render loop. Programs are grouped into instrument families;
+treating them as General MIDI is the starting guess. Real songs use all 16 channels, 125 programs, banks 0-3,
+and drum keys that mostly match General MIDI.
 
-### 6. Output and transitions
+### The game's music
 
-- One `SourceDataLine` with a small buffer (~20–40 ms) for low latency without underruns.
-- **Track change:** crossfade over about 1.5 s. **Jingle:** duck the track, play the jingle, then
-  resume. Whether the track resumes or restarts after a jingle is an open question; we should match
-  what the game does.
-- **Native music must be silent** while SynthScape plays. See risk R1.
+The plugin mutes it on and restores it off. Rules: save the player's volume *before* muting; restore it on
+disable, on close, and on the next start if the client crashed; never save 0 from our own mute over the real
+value; if the player moves the game's slider themselves, theirs wins. The fallback, if this can't be made
+reliable, is a hint asking the player to mute it.
 
-## Vibes
+### Settings
 
-A vibe is a JSON resource loaded with the injected `Gson`:
+RuneLite's config, presets as JSON strings through the injected `Gson`. No files. The config group stays
+`synthscape`; the existing `vibe`, `volume` and `reverbMix` keys need a migration if they change.
 
-```json
-{
-  "name": "Synthwave",
-  "families": {
-    "keys":    { "osc": [{"wave": "saw", "detune": 7}, {"wave": "square", "octave": -1}],
-                 "filter": {"cutoff": 2400, "resonance": 0.3, "envAmount": 0.4},
-                 "amp": {"a": 0.005, "d": 0.3, "s": 0.6, "r": 0.4} },
-    "strings": { "...": "..." }
-  },
-  "effects": { "chorus": {"mix": 0.3}, "delay": {"time": 0.375, "feedback": 0.35, "mix": 0.2},
-               "reverb": {"size": 0.8, "mix": 0.3} }
-}
-```
+## Plan
 
-The built-in vibes are the `Vibe` enum, backed by `resources/com/synthscape/vibes/*.json`. User vibes
-(milestone 5) are the same JSON files, saved through `Filepath`.
+Each step ends with the user deciding whether to go on.
 
-## Threading
-
-| Thread | Does | Never does |
-|---|---|---|
-| Client thread | Polls requests, reads cache bytes, reads config | Decoding, rendering, blocking IO |
-| Decode executor | Jagex → MIDI → event list | Touching `client` |
-| Render thread | Synthesis, effects, writing to the line | Allocation in the hot loop, locks shared with the client thread |
-
-Commands such as play, silence, vibe change and volume reach the render thread through a lock-free
-queue. On `shutDown()`, the plugin signals the render thread, uses `shutdownNow()` on the executor,
-and closes the line, without blocking or calling `awaitTermination`.
-
-## Config (current scaffold)
-
-- `vibe`: enum, defaults to Synthwave
-- `volume`: 0–100
-- `reverbMix`: 0–100
-
-Later: crossfade time, polyphony limit, SF2 mode and file, and per-family overrides.
+1. **Sound lab.** A desktop window in the test folder that plays real songs from a copy of the cache, with the
+   note and sound controls, no game and no login. It never ships. Synthwave first. *Is this exciting?*
+2. **In-game checks**, as throwaway code: mute and restore, then the login screen questions above. *Does it
+   feel right?*
+3. **Ask RuneLite's developers** on Discord whether this would be accepted, before building the rest.
+4. **Other styles and the final controls**, tuned in the lab.
+5. **The plugin**: synth, side panel, muting, login music, presets.
+6. **Hub release.**
+7. **Note editor.**
 
 ## Risks
 
-- **R1: silencing native music.** *Decided:* the user mutes music in the game's settings and detection
-  follows `MUSIC_CURRENT_TRACK`, so we never touch their volume. Muted jingles won't be detected. See
-  Findings for why `getActiveMidiRequests()` and `setMusicVolume(0)` don't work for this.
-- **R2: Plugin Hub review.** Re-synthesizing Jagex's note data client-side should be fine, since we
-  ship no audio and use only public API. Still, raise it in the Hub PR description, and with RuneLite
-  devs on Discord before investing heavily.
-- **R3: CPU and audio glitches.** Mitigated by the fixed voice pool, a no-allocation render loop, and a
-  measured CPU budget (target: under 3% of one core on a mid-range laptop).
-- **R4: program mapping quality.** A bad family table makes everything sound wrong. Mitigated by a
-  debug overlay or log line showing which programs a track uses.
+- **Muting.** `setMusicVolume(0)` was tried once and restoring was never shown to work. It also emptied
+  `getActiveMidiRequests()`, and whether the varp keeps updating under *our* mute hasn't been tested.
+- **Sound.** If the lab isn't exciting, the project should be rethought before any plugin work.
+- **CPU.** Target under 3% of one core; measured in the lab.
+- **Review.** We read the game's music data and change a volume setting. Ask early.
+- **Arpeggiate and scale** can sound bad on songs they don't suit. Judge across many songs, not one.
 
 ## Findings (2026-11-29, updated 2026-11-30)
 
@@ -227,31 +171,14 @@ reported by the user; "cache" was read from a copy of the local game cache with 
 - *Seen:* the script 9630 hook still never logged, across about 20 track changes.
 - *Seen:* the JDK synth writes `~/.gervill/soundbank-emg.sf2`. Check this against the Hub's file rules
   before shipping anything that uses it.
+- *Cache:* index 6 archives are named by hash. `scape main` is 0; the same lookup gives Sea Shanty 92 and
+  Scape Cave 144, as seen in game, and `scape original` 400, `scape santa` 547 and `scape scared` 321.
+- *Cache:* the game's songs use 125 programs, banks 0-3 (all by bank LSB), and all MIDI keys.
+- *API:* nothing found that reports or controls login music. Nothing accepts MIDI or replaces a music
+  archive: RuneLite's overlay list is read once from its own jar, and only script archives were seen in it.
 
-**Not known:** jingles in game, restart behavior when the same track is picked again by hand, and how the
-client mixes music (its request queue isn't in the RuneLite source).
+**Not known:** login music and jingles in game, restart behavior when the same track is picked again by
+hand, and how the client mixes music (its request queue isn't in the RuneLite source).
 
-**Build state:** track detection is committed. Two bugs found by the unit tests (quick off/on toggle;
-updates while logged out) are fixed. The 2026-11-30 run used that code and exercised an ordinary toggle
-and relog, but not those exact races. Tracks are decoded, and heard only in developer mode through
-`PreviewPlayer` (the JDK's synth). `mockito-core` is a test-only dependency.
-
-## Milestones
-
-1. **Spike: detection and mute (R1).** Track detection done, see Findings; jingles untested.
-2. **Decode.** Vendor `TrackLoader` and decode the current track into a `Sequence`. Dev-only check:
-   play it through JDK Gervill to confirm the notes and timing are right. Built and run in game; see
-   Findings for what hasn't been confirmed by ear.
-3. **Engine MVP.** Scheduler, voice pool, one saw/filter/ADSR patch for everything, and output to
-   the line.
-4. **Vibes.** Family mapping table, JSON vibes, effects chain, live switching, crossfades and jingles.
-5. **Polish.** Side panel with a vibe picker and editor, user vibes, optional SF2 mode, and Hub
-   submission.
-
-## Open questions
-
-- Does the game resume or restart a track after a jingle? Match whichever it does.
-- Program → family table: derive it from the music patches in index 15 (possibly using patch names
-  from community cache tools), or build it by ear?
-- Should we follow area loops and the user's in-game music playlist and shuffle exactly? Since we
-  react to whatever the client requests, this should come for free. Verify it.
+**Build state:** `main` has track detection, the decoder, and a developer-mode preview through the JDK's
+synth, which this design replaces. `prototype` adds a generated Chiptune soundfont, never heard in game.
