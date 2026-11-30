@@ -63,7 +63,8 @@ public class TrackDetectionTest
 		Guice.createInjector(binder ->
 		{
 			binder.bind(Client.class).toInstance(client);
-			binder.bind(AudioEngine.class).toInstance(engine);
+			// A provider, because Guice would inject the fields of an instance
+			binder.bind(AudioEngine.class).toProvider(() -> engine);
 			binder.bind(ClientThread.class).toInstance(clientThread);
 			binder.bind(ConfigManager.class).toInstance(mock(ConfigManager.class));
 			binder.bind(SynthScapeConfig.class).toInstance(mock(SynthScapeConfig.class));
